@@ -1,0 +1,227 @@
+\documentclass[11pt,letterpaper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\lstset{basicstyle=\ttfamily\footnotesize, columns=fullflexible, breaklines=true, frame=single, rulecolor=\color{gray!50}}
+\captionsetup{font=small, labelfont=bf}
+\setlength{\parskip}{4pt}
+
+\title{First Tower Wins Short Games, First Dragon Wins Long Ones:\\
+\large A Landmark Logistic Regression Analysis of 49{,}752 Ranked League of Legends Games}
+\author{David Wang\\ \small University of Washington, Applied and Computational Mathematics}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+Raw statistics such as ``the team that takes first tower wins 71\% of games'' are widely quoted, but they answer the wrong question for anyone watching a game that is still being played. Using 49{,}752 ranked games from the EUW server (June to September 2017), I estimate the win-probability value of four early ``first'' objectives with team-relative logistic regression, then re-estimate those values with a \emph{landmark} design: at each minute $T$ from 15 to 45, the model is refit on the games that are still in progress at $T$. Across all games, first tower is the most valuable early objective (team win probability 0.660, 95\% CI 0.656 to 0.665, other early objectives held level), ahead of first dragon (0.636). But the value of first tower decays roughly twice as fast. The two curves cross at minute 27.0 (bootstrap 95\% CI 24.7 to 29.0), and for games still going at minute 40 first tower is worth almost nothing (0.508) while first dragon still carries a clear edge (0.553). A model-free check on the 17{,}002 games in which the two teams split first tower and first dragon shows the same reversal: the first-dragon team wins 46.4\% of these games overall but 54.3\% of those still in progress at minute 40. The early-objective model is well calibrated out of sample (AUC 0.787), the objectives combine additively with no detectable pairwise interactions, and blue side's small overall edge (50.6\%) disappears once early objectives are accounted for. A draft-only model of picks, bans and summoner spells reaches an AUC of only 0.572.
+\end{abstract}
+
+\section{Motivation and question}
+Every League of Legends game produces a stream of ``firsts'': first blood, first tower, first dragon, first Rift Herald. Players, casters and analysts summarize them with marginal win rates, and those numbers drive real decisions, from a jungler's pathing to how a design team judges whether an objective is tuned correctly. Marginal win rates have two problems. They do not separate one objective's value from the others a strong team tends to take at the same time, and they average over very different games: a 22-minute stomp and a 45-minute standoff count the same.
+
+This paper asks a narrower question that matters to players and designers alike:
+
+\begin{quote}
+\emph{Holding the other early objectives level, how much is each first objective worth, and does that value depend on how long the game has already lasted?}
+\end{quote}
+
+The second half of the question is the interesting one. A tower is a one-time reward of gold and map pressure; a dragon is a repeatable objective whose rewards accumulate over the game. If those mechanical differences matter, the two objectives should not hold their value at the same rate as a game goes on.
+
+\section{Data}
+The data are the public ``(LoL) League of Legends Ranked Games'' dataset on Kaggle (CC0), collected through the Riot Games API from ranked games on the EUW server. Each row is one game, with its duration, which team took each first objective (first blood, tower, dragon, Rift Herald, baron and inhibitor), end-of-game counts of towers, inhibitors, barons, dragons and heralds per team, the ten champions with their summoner spells, the ten bans, and the winner. Game creation times run from 8 June to 6 September 2017.
+
+\paragraph{Cleaning.} The file has 51{,}490 rows. 437 rows are exact duplicates of another row with the same game ID, leaving 51{,}053 unique games. Durations show a spike of 1{,}187 games lasting about three minutes, which are remakes; I keep only games of at least 15 minutes (dropping 1{,}301), giving an analysis sample of \textbf{49{,}752 games}. The median game in the analysis sample lasts 30.8 minutes.
+
+\paragraph{Side.} Riot's API lists the blue team (team ID 100) first, so I treat ``team 1'' as blue side. The dataset documentation does not state this explicitly, so side-specific statements carry that caveat; none of the main results depend on it.
+
+\paragraph{Coding.} For each first objective $k$ in game $i$ I define a team-relative variable from blue's point of view,
+\[
+x_{ik} = \begin{cases} +1 & \text{blue took objective } k \text{ first},\\ -1 & \text{red took it first},\\ \phantom{+}0 & \text{nobody took it.}\end{cases}
+\]
+Rift Herald went untaken in 24{,}667 games, first dragon in 734 and first tower in 18; first blood was always taken in the analysis sample.
+
+\paragraph{Leakage.} The end-of-game counts, and the late ``firsts'' (baron and inhibitor), largely record how the game ended rather than what happened early: a model using only end-of-game objective counts predicts the winner with an out-of-sample AUC of 0.996 (Table~\ref{tab:perf}). Those variables are therefore excluded from every model of objective value and appear only as a benchmark.
+
+\section{Methods}
+\subsection{Team-relative logistic regression}
+Let $Y_i = 1$ if blue wins game $i$. The baseline model is
+\begin{equation}\label{eq:base}
+\operatorname{logit} \Pr(Y_i = 1) = \alpha + \beta_{\text{blood}}\, x_{i,\text{blood}} + \beta_{\text{tower}}\, x_{i,\text{tower}} + \beta_{\text{dragon}}\, x_{i,\text{dragon}} + \beta_{\text{herald}}\, x_{i,\text{herald}}.
+\end{equation}
+Because a team taking an objective moves $x$ by $+1$ and the opponent taking it moves $x$ by $-1$, $\beta_k$ is half the log-odds difference between ``we took it'' and ``they took it.'' With the side term near zero and the other early objectives held level, $\operatorname{expit}(\beta_k)$ is the win probability of the team that took objective $k$, which is the scale used in every figure. The intercept $\alpha$ measures any blue-side advantage that remains after early objectives are accounted for. Standard errors are heteroskedasticity-robust (HC1).
+
+I test two restrictions built into~\eqref{eq:base}. \emph{Side symmetry}: replacing each $x_k$ with separate indicators for ``blue took it'' and ``red took it'' allows an objective to be worth different amounts to the two sides. \emph{Additivity}: adding all pairwise interactions $x_j x_k$, and separately fitting a fully saturated model with one parameter per observed combination of the four objectives, tests whether objectives reinforce or offset each other.
+
+\subsection{Landmark analysis}
+Game duration is itself an outcome of the game: a team that takes first tower and snowballs tends to end the game early. Conditioning on \emph{when a game ended} therefore conditions on a consequence of the treatment. Instead I use a landmark design, standard in survival analysis: for each minute $T \in \{15, 16, \dots, 45\}$, refit~\eqref{eq:base} on the games still in progress at $T$, that is, with duration at least $T$. The resulting $\hat\beta_k(T)$ answers a question someone watching a live game could ask: \emph{given that this game is still going at minute $T$, how much is it worth that my team took first tower?} Because the data contain no timestamps, a ``first'' objective could in principle occur after $T$ at the earliest landmarks; the later landmarks, where the main result appears, are the least affected.
+
+The quantity of interest is the dragon-minus-tower gap $\Delta(T) = \hat\beta_{\text{dragon}}(T) - \hat\beta_{\text{tower}}(T)$ and the minute $T^\ast$ at which it changes sign (located by linear interpolation between adjacent minutes). Because the 31 landmark fits share games, I quantify uncertainty with a nonparametric bootstrap that resamples whole games ($B = 300$) and refits every landmark on the same resample, which gives joint bands for $\Delta(T)$, a confidence interval for $T^\ast$ and an interval for the trend of $\Delta(T)$ across $T$.
+
+\subsection{Model-free check: games that split tower and dragon}
+The cleanest comparison between the two objectives uses only games in which one team took first tower and the \emph{other} team took first dragon (17{,}002 games). In these games each team has a comparable early success, which removes much of the ``better team takes everything'' confounding. For each landmark $T$ I report the raw win rate of the first-dragon team among split games still in progress, with exact binomial intervals.
+
+\subsection{Predictive validation}
+To check that the model describes the data rather than overfitting, I use 5-fold cross-validation to compare the out-of-sample AUC, Brier score and log loss of: a constant (side-only) model; a draft-only model (one feature per champion picked, champion banned and summoner spell taken, coded $+1$ blue and $-1$ red, fit by ridge-penalized logistic regression with the penalty chosen by inner cross-validation); the early-objective model~\eqref{eq:base}; early objectives plus draft; early objectives plus first baron and first inhibitor; and end-of-game counts. Calibration is checked on deciles of the out-of-fold predictions.
+
+All analysis is in R 4.3 (base \texttt{glm}, \texttt{sandwich}, \texttt{lmtest}, \texttt{glmnet}); the scripts are listed in the appendix.
+
+\section{Results}
+\subsection{What each early objective is worth}
+Table~\ref{tab:base} reports model~\eqref{eq:base} on all 49{,}752 games. All four objectives matter, in a clear order: first tower ($\hat\beta = 0.665$, implied win probability 0.660), first dragon (0.560; 0.636), first Rift Herald (0.452; 0.611) and first blood (0.185; 0.546). The ordering is sharper than the marginal win rates suggest (tower 0.708, dragon 0.680, herald 0.694, blood 0.590), because those marginal rates double-count the other objectives a winning team usually takes as well.
+
+\begin{table}[h]
+\centering
+\caption{Team-relative logistic regression of blue win on early first objectives (all games $\geq$ 15 minutes, $n = 49{,}752$). Robust (HC1) standard errors. Win probability is $\operatorname{expit}(\hat\beta)$ for the team that took the objective, other early objectives held level.}
+\label{tab:base}
+\begin{tabular}{lrrrc}
+\toprule
+Term & $\hat\beta$ & SE & $z$ & Win probability (95\% CI)\\
+\midrule
+Intercept (blue side) & 0.001 & 0.010 & 0.11 & \\
+First blood & 0.185 & 0.010 & 17.7 & 0.546 (0.541, 0.551)\\
+First tower & 0.665 & 0.011 & 62.3 & 0.660 (0.656, 0.665)\\
+First dragon & 0.560 & 0.011 & 52.9 & 0.636 (0.632, 0.641)\\
+First Rift Herald & 0.452 & 0.016 & 29.0 & 0.611 (0.604, 0.618)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Additivity.} Adding all six pairwise interactions does not improve the fit (likelihood ratio $\chi^2_6 = 2.93$, $p = 0.82$; every interaction $|z| < 1.2$). A fully saturated model with one parameter per observed combination fits better by likelihood ratio ($\chi^2_{37} = 330.2$) and AIC (55{,}170 vs.\ 55{,}426), but BIC prefers the additive model (55{,}470 vs.\ 55{,}540), and the pairwise test shows the extra fit does not come from objectives reinforcing each other. It comes from games where nobody took Rift Herald (about half the sample): within the 24{,}866 games where all four objectives were taken, the saturated model is no better than the additive one ($\chi^2_{11} = 6.23$, $p = 0.86$), and the same holds within games where Herald went untaken ($\chi^2_{4} = 2.00$, $p = 0.74$). What differs between the two groups is scale: first tower and first dragon are worth somewhat more when nobody took Herald (interaction $\chi^2_4 = 40.7$, $p < 10^{-7}$). Within either kind of game, early objectives add up on the log-odds scale.
+
+\paragraph{Side.} Blue side wins 50.59\% of games (95\% CI 50.15\% to 51.03\%, $z = 2.63$ against 50\%). Blue also takes slightly more first towers (51.4\% vs.\ 48.6\%), first bloods (51.2\% vs.\ 48.8\%) and Rift Heralds (25.8\% vs.\ 24.6\%), while red takes slightly more first dragons (49.4\% vs.\ 49.1\%). Once early objectives are in the model, the blue-side intercept is 0.001 (SE 0.010): blue's small edge is fully accounted for by its early objectives. Letting each objective take a different value for each side improves the fit only marginally ($\chi^2_3 = 7.57$, $p = 0.056$).
+
+\subsection{The value of first tower decays; the value of first dragon persists}
+Figure~\ref{fig:landmark} shows the landmark estimates. All four objectives lose value as the game goes on, as they must: the longer a game lasts, the more it has been decided by what happened after the early game. But they do not lose value at the same rate. First tower falls from 0.660 at minute 15 to 0.575 for games still going at minute 30, 0.531 at minute 35 and 0.508 at minute 40, which is statistically indistinguishable from a coin flip. First dragon falls much more slowly: 0.636, 0.589, 0.563 and 0.553 at the same landmarks.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.92\textwidth]{../figures/fig1_landmark.pdf}
+\caption{Landmark estimates: win probability of the team that took each first objective, among games still in progress at minute $T$, other early objectives held level. Shaded bands are pointwise 95\% robust confidence intervals. The dashed line marks the estimated tower--dragon crossover at minute 27.0.}
+\label{fig:landmark}
+\end{figure}
+
+The dragon-minus-tower gap (Figure~\ref{fig:gap}) is $-0.105$ log-odds at minute 15 (bootstrap 95\% band $-0.135$ to $-0.073$), crosses zero at $\hat T^\ast = 27.0$ minutes (95\% CI 24.7 to 29.0; all 300 bootstrap resamples cross), and reaches $+0.131$ (0.086 to 0.181) at minute 35 and $+0.180$ (0.099 to 0.252) at minute 40. Its linear trend over $T = 15$ to 45 is $+0.0102$ log-odds per minute (95\% CI 0.0072 to 0.0132). By minute 45 only 2{,}069 games remain and the band includes zero again.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\textwidth]{../figures/fig2_gap.pdf}
+\caption{Dragon-minus-tower gap $\hat\Delta(T)$ in log-odds, with a 95\% game-level bootstrap band ($B = 300$). The gap is negative (tower worth more) in short games and positive (dragon worth more) for games still in progress after minute 27.}
+\label{fig:gap}
+\end{figure}
+
+\subsection{Model-free confirmation}
+The split games give the same answer without any regression model (Figure~\ref{fig:split}, Table~\ref{tab:split}). Across all 17{,}002 games in which the teams split first tower and first dragon, the first-tower team wins 53.6\%. Among split games still in progress at minute 30, the first-dragon team has pulled level (51.0\%, 95\% CI 50.0\% to 51.9\%), and among those still going at minute 40 it wins 54.3\% (52.4\% to 56.2\%).
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\textwidth]{../figures/fig3_split.pdf}
+\caption{Games in which one team took first tower and the other took first dragon: raw win rate of the first-dragon team among games still in progress at minute $T$, with exact 95\% binomial intervals.}
+\label{fig:split}
+\end{figure}
+
+\begin{table}[h]
+\centering
+\caption{Split games (tower to one team, dragon to the other) still in progress at minute $T$.}
+\label{tab:split}
+\begin{tabular}{rrcc}
+\toprule
+$T$ & Games & First-dragon team win rate & 95\% CI\\
+\midrule
+15 & 17{,}002 & 0.464 & (0.457, 0.472)\\
+20 & 16{,}760 & 0.468 & (0.460, 0.475)\\
+25 & 15{,}087 & 0.484 & (0.476, 0.492)\\
+30 & 11{,}042 & 0.510 & (0.500, 0.519)\\
+35 & 6{,}081 & 0.530 & (0.517, 0.542)\\
+40 & 2{,}567 & 0.543 & (0.524, 0.562)\\
+45 & 897 & 0.518 & (0.485, 0.552)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{A mechanism consistent with the data}
+The data cannot identify a mechanism, but they point in one direction. A tower is taken once; dragons keep spawning. Total dragons taken per game rise steadily with game length, from 1.1 in games ending before minute 20 to 3.0 in games of 30 to 35 minutes and 4.3 in games of 40 to 45 minutes. In every duration band, the team that took the first dragon finishes with between 1.2 and 1.5 more dragons than its opponent. So the longer a game lasts, the more dragons there are to win, and the first-dragon team tends to keep winning them; the value of a repeatable objective compounds while the value of a one-time objective is spent. This is a hypothesis for designers to test with event-level data, not a conclusion of this analysis, because end-of-game dragon counts are themselves partly a result of which team is winning.
+
+\subsection{How much is decided before minute 15?}
+Table~\ref{tab:perf} puts the early-game result in context. Champion select carries real but limited signal: a draft-only model (picks, bans and summoner spells) reaches an out-of-sample AUC of 0.572. The four early first objectives alone reach 0.787 and are well calibrated (Figure~\ref{fig:cal}: every decile's mean prediction is within 1.5 percentage points of the observed win rate). Adding the draft to the early objectives raises the AUC only to 0.804. Late firsts and end-of-game counts predict far better, but they largely record the ending rather than explain it.
+
+\begin{table}[h]
+\centering
+\caption{Out-of-sample performance, 5-fold cross-validation ($n = 49{,}752$). Lower Brier score and log loss are better.}
+\label{tab:perf}
+\begin{tabular}{lccc}
+\toprule
+Model & AUC & Brier & Log loss\\
+\midrule
+Side only (constant) & 0.495 & 0.250 & 0.693\\
+Draft: picks, bans, spells (ridge) & 0.572 & 0.246 & 0.685\\
+Early first objectives (logit) & 0.787 & 0.187 & 0.557\\
+Early objectives + draft (ridge) & 0.804 & 0.180 & 0.541\\
+Early + first baron and inhibitor (leaky) & 0.942 & 0.081 & 0.291\\
+End-of-game objective counts (leaky) & 0.996 & 0.022 & 0.077\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.42\textwidth]{../figures/fig4_calibration.pdf}
+\caption{Calibration of the early-objective model: deciles of out-of-fold predicted blue win probability against the observed blue win rate.}
+\label{fig:cal}
+\end{figure}
+
+\section{Robustness}
+\begin{enumerate}
+\item \textbf{End-time bands instead of landmarks.} Fitting~\eqref{eq:base} separately within bands of final game length gives the same reversal: first tower 0.942 vs.\ first dragon 0.845 for games ending at 15 to 20 minutes, 0.627 vs.\ 0.620 at 30 to 35 minutes, 0.548 vs.\ 0.571 at 35 to 40 minutes and 0.508 vs.\ 0.553 at 40 minutes or more. (This conditions on when the game ended, so it is reported only as a check.)
+\item \textbf{Only games where both tower and dragon were taken.} Win probabilities for tower and dragon are 0.657 and 0.637 at minute 15, 0.575 and 0.589 at minute 30, and 0.508 and 0.553 at minute 40, essentially unchanged.
+\item \textbf{Probit link.} Probit coefficients for tower and dragon are 0.405 and 0.337 at minute 15, 0.187 and 0.223 at minute 30, and 0.020 and 0.133 at minute 40: the same crossover.
+\item \textbf{Joint inference across minutes.} The crossover interval and the trend interval come from a bootstrap that refits all 31 landmarks on each resample, so they account for the overlap between landmark samples.
+\end{enumerate}
+
+\section{Limitations}
+\begin{itemize}
+\item \textbf{Observational data.} Taking an objective is partly a sign of being the stronger team. The coefficients measure how much information an objective carries about the result, holding the other early objectives level; they are not the effect of forcing an objective. The split-game comparison reduces but does not remove this concern.
+\item \textbf{No timestamps.} The data record \emph{which} team took each first objective, not \emph{when}. A first tower at minute 9 and one at minute 18 are treated alike.
+\item \textbf{One season, one server, one sample.} The games are EUW solo queue from mid-2017, collected from usernames listed on third-party sites, which likely over-represents engaged players. Objective rewards have changed many times since 2017, so the specific crossover minute should not be assumed to hold today; the method transfers directly.
+\item \textbf{Repeated players.} The same players appear in many games, so games are not fully independent. The large sample makes it unlikely that this changes any conclusion, but player-clustered standard errors would be the right refinement with player identifiers.
+\item \textbf{Side labeling.} Treating team 1 as blue follows the API's convention, which the dataset does not document.
+\end{itemize}
+
+\section{Implications}
+\begin{enumerate}
+\item \textbf{Objective value is time-dependent.} A single number such as ``first tower is worth 66\%'' hides a value that falls toward 50\% in long games, while first dragon keeps an edge. A live win-probability model, a broadcast graphic or a coaching tool should let objective value vary with game time.
+\item \textbf{Game length is part of balance.} Because tower and dragon trade places around minute 27, any change that makes games longer or shorter on average also changes which objective matters more, even if neither objective is touched.
+\item \textbf{Marginal win rates overstate early objectives.} Holding the other objectives level matters: the marginal first-tower win rate (0.708) is about five percentage points higher than its adjusted value (0.660), because teams that take first tower usually take other objectives too.
+\end{enumerate}
+
+\appendix
+\section{Reproducibility}
+All results come from five R scripts run in order on the public CSV (\texttt{games.csv}, 51{,}490 rows):
+\begin{itemize}
+\item \texttt{01\_prepare.R}: removes duplicates and sub-15-minute games, and builds the team-relative variables.
+\item \texttt{02\_models.R}: the baseline model, side-symmetry and additivity tests, and trade tables.
+\item \texttt{04\_predict.R}: side advantage, the draft model, 5-fold cross-validation and calibration.
+\item \texttt{05\_landmark.R}: landmark fits, the joint game-level bootstrap, split games and robustness checks.
+\item \texttt{06\_figures\_tableau.R}: the figures and the Tableau extracts.
+\end{itemize}
+The core of the landmark analysis is:
+\begin{lstlisting}[language=R]
+landmark_fit <- function(T) {
+  s <- d[d$minutes >= T, ]               # games still in progress at minute T
+  glm(blue_win ~ x_firstBlood + x_firstTower + x_firstDragon + x_firstRiftHerald,
+      family = binomial, data = s)
+}
+fits <- lapply(15:45, landmark_fit)
+gap  <- sapply(fits, function(m) coef(m)["x_firstDragon"] - coef(m)["x_firstTower"])
+\end{lstlisting}
+
+\end{document}
