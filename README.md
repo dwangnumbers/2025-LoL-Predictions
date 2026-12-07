@@ -25,9 +25,7 @@ Download `games.csv` from the link above into `data/` (see [`data/README.md`](da
 - **Model:** logistic regression fit in R.
 - **Predictors:** objective-control variables from the dataset.
 
-## December 2026 extension: landmark analysis
-
-The extension asks how much each early "first" objective is worth, holding the others level, and whether that value changes the longer a game lasts. For each minute T from 15 to 45, it refits a team-relative logistic regression on the games still in progress at T, with a game-level bootstrap for uncertainty.
+The project asks how much each early first objective is worth, holding the others level, and whether that value changes the longer a game lasts. For each minute T from 15 to 45, it refits a team-relative logistic regression on the games still in progress at T, with a game-level bootstrap for uncertainty.
 
 **Key findings** (49,752 games after removing duplicates and remakes):
 
