@@ -1,0 +1,21 @@
+# raw data and intermediate outputs
+data/*.csv
+data/*.json
+out/
+
+# LaTeX build files
+*.aux
+*.log
+*.out
+*.toc
+
+# R and Python
+.Rhistory
+.RData
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+
+# OS
+.DS_Store
