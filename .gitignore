@@ -19,3 +19,8 @@ __pycache__/
 
 # OS
 .DS_Store
+
+# Python packaging
+*.egg-info/
+build/
+dist/
