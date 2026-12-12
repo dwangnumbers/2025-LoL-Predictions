@@ -149,3 +149,61 @@ def temporal_split(games, test_fraction=0.2):
     train = games[~is_test].reset_index(drop=True)
     test = games[is_test].reset_index(drop=True)
     return train, test, cutoff
+
+
+# Raw columns that are only known once the game is over, or whose timing is
+# unknown (first baron and first inhibitor can happen at any minute). None of
+# them may reach a model's feature matrix.
+OUTCOME_COLUMNS = [
+    "winner",
+    "gameDuration",
+    "firstBaron",
+    "firstInhibitor",
+] + [
+    f"t{team}_{obj}Kills"
+    for team in (1, 2)
+    for obj in ("tower", "inhibitor", "baron", "dragon", "riftHerald")
+]
+
+# Derived columns that carry the same information.
+DERIVED_OUTCOME_COLUMNS = ["blue_win", "minutes"]
+
+
+def model_matrix(games, rows, vocabulary=None, draft=True):
+    """Feature matrix for landmark rows: early objectives, minute T and draft.
+
+    Parameters
+    ----------
+    games : pandas.DataFrame
+        Cleaned games (output of :func:`lolpred.data.clean`).
+    rows : pandas.DataFrame
+        Output of :func:`landmark_rows` for ``games``.
+    vocabulary : dict, optional
+        Draft vocabulary fitted on the training games.
+    draft : bool
+        Include the pick, ban and spell columns.
+
+    Returns
+    -------
+    X : pandas.DataFrame
+        One row per landmark row. Only the early first objectives, ``T`` and
+        (optionally) the draft are used.
+    y : numpy.ndarray
+        1 if blue won.
+    groups : numpy.ndarray
+        gameId of each row, for splitting by game in cross-validation.
+    """
+    idx = rows["row"].to_numpy()
+    parts = [features_at(games, idx, early_objectives)]
+    parts.append(pd.DataFrame({"T": rows["T"].to_numpy()}))
+    if draft:
+        parts.append(features_at(games, idx, lambda g: draft_features(g, vocabulary)))
+    X = pd.concat(parts, axis=1)
+    y = games["blue_win"].to_numpy()[idx]
+    return X, y, rows["gameId"].to_numpy()
+
+
+def features_at(games, idx, make):
+    """Build per-game features once, then repeat them for each landmark row."""
+    per_game = make(games).reset_index(drop=True)
+    return per_game.iloc[idx].reset_index(drop=True)

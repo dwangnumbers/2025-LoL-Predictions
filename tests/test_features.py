@@ -137,3 +137,78 @@ def test_real_split_and_landmarks():
     assert counts.loc[15] == len(games)
     assert counts.is_monotonic_decreasing
     assert counts.loc[40] == (games["minutes"] >= 40).sum()
+
+
+def toy_full(n=40, seed=0):
+    """Random games with every raw column the pipeline reads."""
+    rng = np.random.default_rng(seed)
+    g = pd.DataFrame({"gameId": np.arange(n), "creationTime": np.arange(n) * 1000})
+    g["gameDuration"] = rng.integers(15 * 60, 50 * 60, n)
+    g["winner"] = rng.integers(1, 3, n)
+    for v in features.EARLY_OBJECTIVES + ["firstBaron", "firstInhibitor"]:
+        g[v] = rng.integers(0, 3, n)
+    for team in (1, 2):
+        for obj in ("tower", "inhibitor", "baron", "dragon", "riftHerald"):
+            g[f"t{team}_{obj}Kills"] = rng.integers(0, 10, n)
+        champs = rng.choice(np.arange(1, 30), size=(n, 5))
+        for i in range(5):
+            g[f"t{team}_champ{i + 1}id"] = champs[:, i] + (0 if team == 1 else 100)
+            g[f"t{team}_champ{i + 1}_sum1"] = 4
+            g[f"t{team}_champ{i + 1}_sum2"] = rng.choice([7, 11, 12, 14])
+            g[f"t{team}_ban{i + 1}"] = rng.integers(1, 30, n)
+    return data.clean(g)
+
+
+def test_model_matrix_shapes_and_targets():
+    games = toy_full()
+    rows = features.landmark_rows(games)
+    X, y, groups = features.model_matrix(games, rows)
+    assert len(X) == len(y) == len(groups) == len(rows)
+    assert (y == games["blue_win"].to_numpy()[rows["row"]]).all()
+    assert (X["T"].to_numpy() == rows["T"].to_numpy()).all()
+
+
+@pytest.mark.parametrize("draft", [True, False])
+def test_no_outcome_columns_in_model_matrix(draft):
+    """Leakage test: end-of-game information must never be a feature."""
+    games = toy_full()
+    X, _, _ = features.model_matrix(games, features.landmark_rows(games), draft=draft)
+    banned = set(features.OUTCOME_COLUMNS + features.DERIVED_OUTCOME_COLUMNS)
+    assert not banned & set(X.columns)
+    allowed = ("x_first", "T", "pick_", "ban_", "spell_")
+    assert all(c.startswith(allowed) for c in X.columns)
+    for leaked in ("Baron", "Inhibitor", "Kills", "winner", "Duration"):
+        assert not any(leaked in c for c in X.columns)
+
+
+def test_model_matrix_ignores_outcome_columns():
+    """Leakage test: scrambling every outcome column leaves the features unchanged.
+
+    The landmark rows use game length to decide which games are still going
+    at T, which is allowed; the features themselves must not change.
+    """
+    games = toy_full()
+    rows = features.landmark_rows(games)
+    vocab = features.draft_vocabulary(games)
+    X, _, _ = features.model_matrix(games, rows, vocab)
+
+    scrambled = games.copy()
+    rng = np.random.default_rng(1)
+    for col in features.OUTCOME_COLUMNS + features.DERIVED_OUTCOME_COLUMNS:
+        if col not in ("gameDuration", "minutes"):
+            scrambled[col] = rng.permutation(scrambled[col].to_numpy())
+    X2, _, _ = features.model_matrix(scrambled, rows, vocab)
+    pd.testing.assert_frame_equal(X, X2)
+
+
+@needs_real
+def test_real_model_matrix_is_leak_free():
+    games = data.load_clean(REAL)
+    train, test, _ = features.temporal_split(games)
+    vocab = features.draft_vocabulary(train)
+    Xtr, ytr, gtr = features.model_matrix(train, features.landmark_rows(train), vocab)
+    Xte, yte, gte = features.model_matrix(test, features.landmark_rows(test), vocab)
+    assert list(Xtr.columns) == list(Xte.columns)
+    assert set(gtr).isdisjoint(gte)
+    banned = set(features.OUTCOME_COLUMNS + features.DERIVED_OUTCOME_COLUMNS)
+    assert not banned & set(Xtr.columns)
