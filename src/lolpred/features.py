@@ -96,3 +96,56 @@ def draft_features(games, vocabulary=None):
         ],
         axis=1,
     )
+
+
+# Landmark minutes used in the paper (R/05_landmark.R).
+LANDMARKS = tuple(range(15, 46))
+
+
+def landmark_rows(games, landmarks=LANDMARKS):
+    """Stack one row per game for every landmark minute it was still going.
+
+    A game of length 30.5 minutes appears at T = 15, 16, ..., 30. The
+    model at landmark T then predicts the winner using only games still in
+    progress at T, which is how the paper brings time into the model
+    without event timestamps.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Columns ``row`` (the game's position in ``games``), ``gameId`` and
+        ``T``, sorted by game and then minute.
+    """
+    minutes = games["minutes"].to_numpy()
+    ids = games["gameId"].to_numpy()
+    parts = []
+    for T in landmarks:
+        alive = np.flatnonzero(minutes >= T)
+        parts.append(pd.DataFrame({"row": alive, "gameId": ids[alive], "T": T}))
+    stacked = pd.concat(parts, ignore_index=True)
+    return stacked.sort_values(["row", "T"], kind="stable").reset_index(drop=True)
+
+
+def temporal_split(games, test_fraction=0.2):
+    """Split games by creation time: the latest ``test_fraction`` is the test set.
+
+    Games are ordered by ``creationTime`` and cut at a single moment, so
+    every training game was created before every test game. The split is by
+    game, so a game's landmark rows never land on both sides.
+
+    Returns
+    -------
+    train, test : pandas.DataFrame
+        Each with a fresh 0..n-1 index.
+    cutoff : int
+        ``creationTime`` (milliseconds since 1970) of the first test game.
+    """
+    if not 0 < test_fraction < 1:
+        raise ValueError("test_fraction must be between 0 and 1")
+    ordered = games.sort_values("creationTime", kind="stable")
+    n_test = int(round(test_fraction * len(ordered)))
+    cutoff = int(ordered["creationTime"].iloc[len(ordered) - n_test])
+    is_test = games["creationTime"] >= cutoff
+    train = games[~is_test].reset_index(drop=True)
+    test = games[is_test].reset_index(drop=True)
+    return train, test, cutoff

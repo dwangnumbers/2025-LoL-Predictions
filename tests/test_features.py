@@ -84,3 +84,56 @@ def test_real_draft_matrix():
     # every game has five picks per side, so picks sum to zero
     assert (x.filter(like="pick_").sum(axis=1) == 0).all()
     assert (x.filter(like="pick_").abs().sum(axis=1) == 10).all()
+
+
+def toy_timed():
+    return pd.DataFrame(
+        {
+            "gameId": [10, 11, 12, 13, 14],
+            "minutes": [15.0, 30.5, 45.0, 22.9, 50.0],
+            "creationTime": [500, 100, 400, 300, 200],
+        }
+    )
+
+
+def test_landmark_rows_follow_game_length():
+    rows = features.landmark_rows(toy_timed())
+    per_game = rows.groupby("gameId")["T"].agg(["min", "max", "count"])
+    assert per_game.loc[10].tolist() == [15, 15, 1]
+    assert per_game.loc[11].tolist() == [15, 30, 16]
+    assert per_game.loc[12].tolist() == [15, 45, 31]
+    assert per_game.loc[13].tolist() == [15, 22, 8]
+    assert per_game.loc[14].tolist() == [15, 45, 31]  # capped at the last landmark
+
+
+def test_landmark_rows_point_back_to_their_game():
+    games = toy_timed()
+    rows = features.landmark_rows(games)
+    assert (games["gameId"].to_numpy()[rows["row"]] == rows["gameId"].to_numpy()).all()
+    assert (games["minutes"].to_numpy()[rows["row"]] >= rows["T"].to_numpy()).all()
+
+
+def test_temporal_split_puts_latest_games_in_test():
+    train, test, cutoff = features.temporal_split(toy_timed(), test_fraction=0.4)
+    assert sorted(test["gameId"]) == [10, 12]
+    assert train["creationTime"].max() < cutoff <= test["creationTime"].min()
+    assert len(train) + len(test) == 5
+
+
+def test_temporal_split_rejects_bad_fraction():
+    with pytest.raises(ValueError):
+        features.temporal_split(toy_timed(), test_fraction=1.5)
+
+
+@needs_real
+def test_real_split_and_landmarks():
+    games = data.load_clean(REAL)
+    train, test, cutoff = features.temporal_split(games)
+    assert len(test) == pytest.approx(0.2 * len(games), abs=1)
+    assert set(train["gameId"]).isdisjoint(test["gameId"])
+    rows = features.landmark_rows(games)
+    # every game is in progress at minute 15; counts fall as T grows
+    counts = rows.groupby("T").size()
+    assert counts.loc[15] == len(games)
+    assert counts.is_monotonic_decreasing
+    assert counts.loc[40] == (games["minutes"] >= 40).sum()
