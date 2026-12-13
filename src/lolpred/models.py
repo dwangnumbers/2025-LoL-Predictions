@@ -8,6 +8,7 @@ rows. ``predict_proba(X)[:, 1]`` is the probability that blue wins.
 import numpy as np
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GridSearchCV, GroupKFold
 from sklearn.pipeline import Pipeline
@@ -141,3 +142,50 @@ def draft_ridge(alphas=RIDGE_ALPHAS, n_splits=5):
         scoring="neg_log_loss",
         cv=GroupKFold(n_splits=n_splits),
     )
+
+
+# Settings tried for the boosting model. Learning rate, L2 penalty and leaf
+# size are fixed from a first look at the training data; the tree size and
+# the number of rounds are tuned.
+BOOSTING_GRID = {
+    "max_leaf_nodes": [15, 31],
+    "max_iter": [100, 200, 300],
+}
+
+
+def boosting(grid=None, n_splits=5, random_state=0):
+    """Gradient-boosted trees on landmark rows: early objectives, T and draft.
+
+    Each game appears once for every landmark minute it lasted, with the
+    minute ``T`` as a feature, so the trees can learn that an objective is
+    worth less in long games.
+
+    scikit-learn's built-in early stopping is turned off: it holds out a
+    random 10% of *rows*, so landmark rows of one game land on both sides
+    and the trees keep fitting individual games. The number of rounds is
+    tuned instead, with the other settings, by cross-validated log loss
+    with folds split by game. Pass the game ids as ``groups``::
+
+        model = boosting().fit(X_train, y_train, groups=game_ids)
+
+    Fit it on the training games only; the test games are never seen.
+    """
+    trees = HistGradientBoostingClassifier(
+        learning_rate=0.05,
+        l2_regularization=10.0,
+        min_samples_leaf=200,
+        early_stopping=False,
+        random_state=random_state,
+    )
+    pipe = Pipeline([("columns", _select(_boosting_columns)), ("trees", trees)])
+    grid = BOOSTING_GRID if grid is None else grid
+    return GridSearchCV(
+        pipe,
+        {f"trees__{k}": list(v) for k, v in grid.items()},
+        scoring="neg_log_loss",
+        cv=GroupKFold(n_splits=n_splits),
+    )
+
+
+def _boosting_columns(X):
+    return _early_and_draft(X) + ["T"]

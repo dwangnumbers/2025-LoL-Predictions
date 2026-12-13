@@ -156,3 +156,64 @@ def test_draft_ridge_beats_early_logit_on_training_games():
     )[:, 1]
     early_loss = -np.mean(y * np.log(early) + (1 - y) * np.log(1 - early))
     assert -ridge.best_score_ < early_loss - 0.01
+
+
+def small_boosting():
+    return models.boosting(grid={"max_leaf_nodes": [7], "max_iter": [30, 60]}, n_splits=3)
+
+
+def landmark_simulation(n_games=4_000, seed=5):
+    """Games stacked at the minutes they lasted; first tower decides short games only."""
+    rng = np.random.default_rng(seed)
+    tower = rng.choice([-1, 1], size=n_games)
+    length = rng.uniform(15, 50, size=n_games)
+    logit = 3.0 * tower * np.clip(45 - length, 0, None) / 30
+    win = (rng.random(n_games) < 1 / (1 + np.exp(-logit))).astype(int)
+    rows = pd.concat(
+        [
+            pd.DataFrame({"game": np.flatnonzero(length >= T), "T": T})
+            for T in (15, 25, 35, 45)
+        ],
+        ignore_index=True,
+    )
+    game = rows["game"].to_numpy()
+    X = pd.DataFrame({c: 0 for c in models.EARLY_COLUMNS}, index=rows.index)
+    X["x_firstTower"] = tower[game]
+    X["T"] = rows["T"]
+    X["pick_1"] = 0
+    X["other"] = rng.standard_normal(len(rows))
+    return X, win[game], game
+
+
+def test_boosting_uses_early_objectives_draft_and_minute():
+    X, y, game = landmark_simulation()
+    m = small_boosting().fit(X, y, groups=game)
+    names = m.best_estimator_.named_steps["columns"].get_feature_names_out()
+    assert [n.split("__")[1] for n in names] == models.EARLY_COLUMNS + ["pick_1", "T"]
+    assert m.best_estimator_.named_steps["trees"].early_stopping is False
+    shuffled = X.copy()
+    shuffled["other"] = shuffled["other"].sample(frac=1, random_state=1).to_numpy()
+    assert np.array_equal(m.predict_proba(X), m.predict_proba(shuffled))
+
+
+def test_boosting_learns_that_first_tower_fades():
+    X, y, game = landmark_simulation()
+    m = small_boosting().fit(X, y, groups=game)
+    probe = pd.DataFrame({c: 0 for c in models.EARLY_COLUMNS}, index=range(2))
+    probe["x_firstTower"] = 1
+    probe["T"] = [15, 45]
+    probe["pick_1"] = 0
+    probe["other"] = 0.0
+    early, late = m.predict_proba(probe)[:, 1]
+    # Truth: about 0.74 at minute 15, and 0.5 at minute 45.
+    assert early - late > 0.15
+    assert abs(late - 0.5) < 0.1
+
+
+def test_boosting_needs_game_ids_and_keeps_games_whole():
+    X, y, game = landmark_simulation(n_games=600)
+    with pytest.raises(ValueError, match="groups"):
+        small_boosting().fit(X, y)
+    m = small_boosting().fit(X, y, groups=game)
+    for train, held_out in m.cv.split(X, y, game):
+        assert not set(game[train]) & set(game[held_out])
