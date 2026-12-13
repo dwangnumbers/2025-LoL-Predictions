@@ -9,9 +9,12 @@ import numpy as np
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.compose import ColumnTransformer
 from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import GridSearchCV, GroupKFold
 from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 
 EARLY_COLUMNS = ["x_firstBlood", "x_firstTower", "x_firstDragon", "x_firstRiftHerald"]
+DRAFT_PREFIXES = ("pick_", "ban_", "spell_")
 
 
 class _RateModel(ClassifierMixin, BaseEstimator):
@@ -68,8 +71,16 @@ class FirstTowerWins(_RateModel):
 
 
 def _select(columns):
-    """Keep only ``columns`` of the feature matrix, by name."""
+    """Keep only ``columns`` of the feature matrix, by name.
+
+    ``columns`` is a list of names or a callable that picks names from the
+    fitted matrix's columns.
+    """
     return ColumnTransformer([("keep", "passthrough", columns)], remainder="drop")
+
+
+def _early_and_draft(X):
+    return EARLY_COLUMNS + [c for c in X.columns if c.startswith(DRAFT_PREFIXES)]
 
 
 def early_logit():
@@ -94,3 +105,39 @@ def objective_odds(model):
     """
     coef = model.named_steps["logit"].coef_[0]
     return dict(zip(EARLY_COLUMNS, 1 / (1 + np.exp(-coef))))
+
+
+# Penalty strengths tried for the draft model. In scikit-learn's scaling the
+# penalty is 0.5 * alpha * ||w||^2 against the summed log loss, so alpha is in
+# units of games.
+RIDGE_ALPHAS = (1.0, 10.0, 100.0, 300.0, 1_000.0, 3_000.0, 10_000.0)
+
+
+def draft_ridge(alphas=RIDGE_ALPHAS, n_splits=5):
+    """Ridge (L2) logistic regression on the early objectives and the draft.
+
+    The draft adds about 285 pick, ban and spell columns, so the
+    coefficients are shrunk, as with ``cv.glmnet(alpha = 0)`` in
+    R/04_predict.R. Columns are standardized first, as glmnet does.
+
+    The penalty is chosen by cross-validated log loss on the data passed to
+    ``fit``, split by game, so landmark rows of one game never sit on both
+    sides. Pass the game ids as ``groups``::
+
+        model = draft_ridge().fit(X_train, y_train, groups=game_ids)
+
+    Fit it on the training games only; the test games are never seen.
+    """
+    pipe = Pipeline(
+        [
+            ("columns", _select(_early_and_draft)),
+            ("scale", StandardScaler()),
+            ("logit", LogisticRegression(solver="lbfgs", max_iter=1_000)),
+        ]
+    )
+    return GridSearchCV(
+        pipe,
+        {"logit__alpha": list(alphas)},
+        scoring="neg_log_loss",
+        cv=GroupKFold(n_splits=n_splits),
+    )

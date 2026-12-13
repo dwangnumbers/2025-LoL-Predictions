@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from sklearn.metrics import roc_auc_score
-from sklearn.model_selection import KFold, cross_val_predict
+from sklearn.model_selection import GroupKFold, KFold, cross_val_predict
 
 from lolpred import data, features, models
 
@@ -22,8 +22,11 @@ def simulated(n=20_000, seed=0):
     )
     X["T"] = rng.integers(15, 46, size=n)
     X["pick_1"] = rng.choice([-1, 0, 1], size=n)
+    X["ban_2"] = rng.choice([-1, 0, 1], size=n)
+    X["spell_4"] = rng.integers(-5, 6, size=n)
+    X["other"] = rng.standard_normal(n)
     beta = np.array([0.2, 0.7, 0.5, 0.4])
-    logit = 0.05 + X[models.EARLY_COLUMNS].to_numpy() @ beta
+    logit = 0.05 + X[models.EARLY_COLUMNS].to_numpy() @ beta + 0.3 * X["pick_1"]
     y = (rng.random(n) < 1 / (1 + np.exp(-logit))).astype(int)
     return X, y, beta
 
@@ -59,16 +62,61 @@ def test_early_logit_recovers_known_coefficients():
     assert np.allclose(m.named_steps["logit"].coef_[0], beta, atol=0.06)
 
 
+def small_ridge():
+    return models.draft_ridge(alphas=(1.0, 100.0), n_splits=3)
+
+
 @pytest.mark.parametrize(
-    "make", [models.AlwaysBlue, models.FirstTowerWins, models.early_logit]
+    "make, unused",
+    [
+        (models.AlwaysBlue, ["T", "pick_1", "ban_2", "spell_4", "other"]),
+        (models.FirstTowerWins, ["T", "pick_1", "ban_2", "spell_4", "other"]),
+        (models.early_logit, ["T", "pick_1", "ban_2", "spell_4", "other"]),
+        (small_ridge, ["T", "other"]),
+    ],
 )
-def test_models_ignore_columns_they_do_not_use(make):
+def test_models_ignore_columns_they_do_not_use(make, unused):
     X, y, _ = simulated(n=2_000)
-    m = make().fit(X, y)
+    m = make().fit(X, y, groups=np.arange(len(X))) if make is small_ridge else make().fit(X, y)
     shuffled = X.copy()
-    shuffled["T"] = shuffled["T"].sample(frac=1, random_state=1).to_numpy()
-    shuffled["pick_1"] = -shuffled["pick_1"]
+    for c in unused:
+        shuffled[c] = shuffled[c].sample(frac=1, random_state=1).to_numpy()
     assert np.array_equal(m.predict_proba(X), m.predict_proba(shuffled))
+
+
+def test_draft_ridge_uses_early_objectives_and_draft():
+    X, y, _ = simulated()
+    m = small_ridge().fit(X, y, groups=np.arange(len(X)))
+    names = m.best_estimator_.named_steps["columns"].get_feature_names_out()
+    assert [n.split("__")[1] for n in names] == models.EARLY_COLUMNS + ["pick_1", "ban_2", "spell_4"]
+    coef = dict(zip(names, m.best_estimator_.named_steps["logit"].coef_[0]))
+    # pick_1 matters in the simulation; ban_2 and spell_4 are noise.
+    assert coef["keep__pick_1"] > 3 * max(abs(coef["keep__ban_2"]), abs(coef["keep__spell_4"]))
+
+
+def test_draft_ridge_needs_game_ids():
+    X, y, _ = simulated(n=500)
+    with pytest.raises(ValueError, match="groups"):
+        small_ridge().fit(X, y)
+
+
+def test_draft_ridge_never_splits_a_game_across_tuning_folds():
+    X, y, _ = simulated(n=600)
+    game = np.repeat(np.arange(200), 3)  # three landmark rows per game
+    m = small_ridge().fit(X, y, groups=game)
+    for train, held_out in m.cv.split(X, y, game):
+        assert not set(game[train]) & set(game[held_out])
+
+
+def test_draft_ridge_picks_more_shrinkage_for_pure_noise():
+    rng = np.random.default_rng(3)
+    n = 400
+    X = pd.DataFrame({c: np.zeros(n, dtype=int) for c in models.EARLY_COLUMNS})
+    for j in range(60):
+        X[f"pick_{j}"] = rng.choice([-1, 0, 1], size=n)
+    y = rng.integers(0, 2, size=n)
+    m = models.draft_ridge(alphas=(0.01, 10_000.0)).fit(X, y, groups=np.arange(n))
+    assert m.best_params_["logit__alpha"] == 10_000.0
 
 
 @needs_real
@@ -92,3 +140,19 @@ def test_early_logit_reproduces_fall_2025_model():
     cv = KFold(5, shuffle=True, random_state=2025)
     p = cross_val_predict(models.early_logit(), X, y, cv=cv, method="predict_proba")[:, 1]
     assert roc_auc_score(y, p) == pytest.approx(0.787, abs=0.002)
+
+
+@needs_real
+def test_draft_ridge_beats_early_logit_on_training_games():
+    games = data.load_clean(REAL)
+    train, _, _ = features.temporal_split(games)
+    rows = features.landmark_rows(train, landmarks=(15,))  # one row per game
+    X, y, groups = features.model_matrix(train, rows, features.draft_vocabulary(train))
+    cv = GroupKFold(5)
+
+    ridge = models.draft_ridge().fit(X, y, groups=groups)
+    early = cross_val_predict(
+        models.early_logit(), X, y, cv=cv, groups=groups, method="predict_proba"
+    )[:, 1]
+    early_loss = -np.mean(y * np.log(early) + (1 - y) * np.log(1 - early))
+    assert -ridge.best_score_ < early_loss - 0.01
