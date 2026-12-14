@@ -50,7 +50,7 @@ for s in 01_prepare 02_models 04_predict 05_landmark 06_figures_tableau; do Rscr
 
 **Question:** do the draft and nonlinear models predict the winner better than the course project's logistic regression, on games they have never seen, and does the minute-27 crossover hold up?
 
-The pipeline is a Python package, [`src/lolpred`](src/lolpred), with tests in [`tests/`](tests).
+The pipeline is a Python package, [`src/lolpred`](src/lolpred), with tests in [`tests/`](tests). The models are described in the [model card](MODEL_CARD.md).
 
 - **Data:** it uses the same 49,752 games as the R analysis.
 - **Split:** games are split by time. Models are fit on the 39,802 games created before 2017-09-03 01:15 UTC and scored once on the 9,950 later games.
@@ -115,3 +115,4 @@ Fitting and scoring the models takes about 20 minutes, most of it tuning the boo
 | `paper/` | Paper (LaTeX source and PDF) |
 | `data/` | Where `games.csv` goes (not committed) |
 | `Makefile` | `make install`, `make test` and `make all` |
+| `MODEL_CARD.md` | What each model is for, how it was fit and scored, and its limits |
